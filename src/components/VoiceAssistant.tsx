@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import {GoogleGenAI, LiveServerMessage, Session} from '@google/genai';
 import {
   AudioLines,
   Loader2,
@@ -40,6 +41,13 @@ export interface VoiceAssistantHandle {
   startSession: () => void;
 }
 
+interface VoiceTokenResponse {
+  token: string;
+  model: string;
+  apiVersion: string;
+  error?: string;
+}
+
 export const VoiceAssistant = forwardRef<VoiceAssistantHandle>(
   function VoiceAssistant(_props, ref) {
     const [status, setStatus] = useState<VoiceStatus>('idle');
@@ -49,7 +57,8 @@ export const VoiceAssistant = forwardRef<VoiceAssistantHandle>(
     const [textInput, setTextInput] = useState('');
     const [isSendingText, setIsSendingText] = useState(false);
 
-    const wsRef = useRef<WebSocket | null>(null);
+    const sessionRef = useRef<Session | null>(null);
+    const isClosingRef = useRef(false);
     const inputCtxRef = useRef<AudioContext | null>(null);
     const outputCtxRef = useRef<AudioContext | null>(null);
     const streamRef = useRef<MediaStream | null>(null);
@@ -84,51 +93,46 @@ export const VoiceAssistant = forwardRef<VoiceAssistantHandle>(
       }
     }, []);
 
-    const teardownAudioAndSocket = useCallback(
-      (sendEndSignal: boolean) => {
-        clearPlaybackQueue();
+    const teardownAudioAndSession = useCallback(() => {
+      clearPlaybackQueue();
 
-        if (processorRef.current) {
-          processorRef.current.disconnect();
-          processorRef.current.onaudioprocess = null;
-          processorRef.current = null;
+      if (processorRef.current) {
+        processorRef.current.disconnect();
+        processorRef.current.onaudioprocess = null;
+        processorRef.current = null;
+      }
+      if (sourceNodeRef.current) {
+        sourceNodeRef.current.disconnect();
+        sourceNodeRef.current = null;
+      }
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+      }
+      if (inputCtxRef.current) {
+        inputCtxRef.current.close().catch(() => {});
+        inputCtxRef.current = null;
+      }
+      if (outputCtxRef.current) {
+        outputCtxRef.current.close().catch(() => {});
+        outputCtxRef.current = null;
+      }
+      if (sessionRef.current) {
+        isClosingRef.current = true;
+        try {
+          sessionRef.current.close();
+        } catch {
+          // Ignore already-closed session
         }
-        if (sourceNodeRef.current) {
-          sourceNodeRef.current.disconnect();
-          sourceNodeRef.current = null;
-        }
-        if (streamRef.current) {
-          streamRef.current.getTracks().forEach((track) => track.stop());
-          streamRef.current = null;
-        }
-        if (inputCtxRef.current) {
-          inputCtxRef.current.close().catch(() => {});
-          inputCtxRef.current = null;
-        }
-        if (outputCtxRef.current) {
-          outputCtxRef.current.close().catch(() => {});
-          outputCtxRef.current = null;
-        }
-        if (wsRef.current) {
-          if (sendEndSignal && wsRef.current.readyState === WebSocket.OPEN) {
-            try {
-              wsRef.current.send(JSON.stringify({type: 'end'}));
-            } catch {
-              // Ignore send failures during teardown
-            }
-          }
-          wsRef.current.close();
-          wsRef.current = null;
-        }
-      },
-      [clearPlaybackQueue],
-    );
+        sessionRef.current = null;
+      }
+    }, [clearPlaybackQueue]);
 
     useEffect(() => {
       return () => {
-        teardownAudioAndSocket(true);
+        teardownAudioAndSession();
       };
-    }, [teardownAudioAndSocket]);
+    }, [teardownAudioAndSession]);
 
     const appendTranscript = useCallback(
       (speaker: 'visitor' | 'assistant', chunk: string) => {
@@ -204,6 +208,7 @@ export const VoiceAssistant = forwardRef<VoiceAssistantHandle>(
       setErrorMessage(null);
       setIsMuted(false);
       isMutedRef.current = false;
+      isClosingRef.current = false;
       setStatus('connecting');
 
       try {
@@ -234,97 +239,104 @@ export const VoiceAssistant = forwardRef<VoiceAssistantHandle>(
         inputCtxRef.current = inputCtx;
         outputCtxRef.current = outputCtx;
 
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const ws = new WebSocket(`${protocol}//${window.location.host}/live`);
-        wsRef.current = ws;
+        // Fetch server-issued ephemeral token (works on Vercel serverless & Node)
+        const tokenRes = await fetch('/api/voice-token', {
+          method: 'POST',
+        });
+        const tokenData = (await tokenRes.json()) as VoiceTokenResponse;
+        if (!tokenRes.ok || !tokenData.token) {
+          throw new Error(
+            tokenData.error ||
+              'Unable to obtain voice session credentials. Please try again.',
+          );
+        }
 
-        ws.onmessage = (event) => {
-          try {
-            const msg = JSON.parse(event.data as string) as {
-              type?: string;
-              data?: string;
-              text?: string;
-              message?: string;
-            };
+        const clientAi = new GoogleGenAI({
+          apiKey: tokenData.token,
+          apiVersion: tokenData.apiVersion || 'v1alpha',
+        });
 
-            if (msg.type === 'ready') {
-              setStatus(isMutedRef.current ? 'muted' : 'listening');
-
-              const sourceNode = inputCtx.createMediaStreamSource(stream);
-              const processor = inputCtx.createScriptProcessor(4096, 1, 1);
-              sourceNodeRef.current = sourceNode;
-              processorRef.current = processor;
-
-              processor.onaudioprocess = (audioEvent) => {
-                if (
-                  isMutedRef.current ||
-                  !wsRef.current ||
-                  wsRef.current.readyState !== WebSocket.OPEN
-                ) {
-                  return;
+        const session = await clientAi.live.connect({
+          model: tokenData.model || 'gemini-4-live',
+          callbacks: {
+            onmessage: (message: LiveServerMessage) => {
+              const content = message.serverContent;
+              if (content?.inputTranscription?.text) {
+                appendTranscript('visitor', content.inputTranscription.text);
+              }
+              if (content?.outputTranscription?.text) {
+                appendTranscript('assistant', content.outputTranscription.text);
+              }
+              for (const part of content?.modelTurn?.parts ?? []) {
+                if (part.inlineData?.data) {
+                  scheduleOutputAudio(part.inlineData.data);
                 }
-                const rawChannel = audioEvent.inputBuffer.getChannelData(0);
-                const pcm16k = downsampleBuffer(
-                  rawChannel,
-                  inputCtx.sampleRate,
-                  16000,
+              }
+              if (content?.interrupted) {
+                clearPlaybackQueue();
+                setStatus(isMutedRef.current ? 'muted' : 'listening');
+              }
+            },
+            onerror: () => {
+              if (!isClosingRef.current) {
+                setErrorMessage(
+                  'Unable to connect to the voice service. Please try again or type your question below.',
                 );
-                const base64 = float32ToPcm16Base64(pcm16k);
-                wsRef.current.send(
-                  JSON.stringify({type: 'audio', data: base64}),
-                );
-              };
+                teardownAudioAndSession();
+                setStatus('idle');
+              }
+            },
+            onclose: () => {
+              if (!isClosingRef.current) {
+                teardownAudioAndSession();
+                setStatus('ended');
+              }
+            },
+          },
+        });
 
-              sourceNode.connect(processor);
-              processor.connect(inputCtx.destination);
-            } else if (msg.type === 'audio' && msg.data) {
-              scheduleOutputAudio(msg.data);
-            } else if (msg.type === 'inputTranscript' && msg.text) {
-              appendTranscript('visitor', msg.text);
-            } else if (msg.type === 'outputTranscript' && msg.text) {
-              appendTranscript('assistant', msg.text);
-            } else if (msg.type === 'interrupted') {
-              clearPlaybackQueue();
-              setStatus(isMutedRef.current ? 'muted' : 'listening');
-            } else if (msg.type === 'error') {
-              setErrorMessage(
-                msg.message || 'The live voice connection encountered an issue.',
-              );
-              teardownAudioAndSocket(false);
-              setStatus('idle');
-            } else if (msg.type === 'closed') {
-              teardownAudioAndSocket(false);
-              setStatus('ended');
-            }
+        sessionRef.current = session;
+        setStatus(isMutedRef.current ? 'muted' : 'listening');
+
+        const sourceNode = inputCtx.createMediaStreamSource(stream);
+        const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+        sourceNodeRef.current = sourceNode;
+        processorRef.current = processor;
+
+        processor.onaudioprocess = (audioEvent) => {
+          if (isMutedRef.current || !sessionRef.current) {
+            return;
+          }
+          const rawChannel = audioEvent.inputBuffer.getChannelData(0);
+          const pcm16k = downsampleBuffer(
+            rawChannel,
+            inputCtx.sampleRate,
+            16000,
+          );
+          const base64 = float32ToPcm16Base64(pcm16k);
+          try {
+            sessionRef.current.sendRealtimeInput({
+              audio: {data: base64, mimeType: 'audio/pcm;rate=16000'},
+            });
           } catch {
-            // Ignore malformed socket frames
+            // Ignore send errors if session just closed
           }
         };
 
-        ws.onerror = () => {
-          setErrorMessage(
-            'Unable to connect to the voice service. Please try again or type your question below.',
-          );
-          teardownAudioAndSocket(false);
-          setStatus('idle');
-        };
+        sourceNode.connect(processor);
+        processor.connect(inputCtx.destination);
 
-        ws.onclose = () => {
-          setStatus((current) =>
-            current === 'connecting'
-              ? 'idle'
-              : current === 'idle'
-                ? 'idle'
-                : 'ended',
-          );
-        };
+        // Speak the required opening greeting immediately upon session start
+        session.sendRealtimeInput({
+          text: 'The visitor has just started a new voice conversation. Speak this exact opening sentence aloud now and nothing else: "Hello, I’m Zeynep Aytekin’s personal AI assistant. What would you like to know about her?"',
+        });
       } catch (err) {
         const message =
           err instanceof Error
             ? err.message
-            : 'Microphone access was declined. You can type a question below instead.';
+            : 'Unable to connect to the voice service. You can type a question below instead.';
         setErrorMessage(message);
-        teardownAudioAndSocket(false);
+        teardownAudioAndSession();
         setStatus('idle');
       }
     }, [
@@ -332,7 +344,7 @@ export const VoiceAssistant = forwardRef<VoiceAssistantHandle>(
       clearPlaybackQueue,
       scheduleOutputAudio,
       status,
-      teardownAudioAndSocket,
+      teardownAudioAndSession,
     ]);
 
     useImperativeHandle(
@@ -371,7 +383,7 @@ export const VoiceAssistant = forwardRef<VoiceAssistantHandle>(
     };
 
     const endConversation = () => {
-      teardownAudioAndSocket(true);
+      teardownAudioAndSession();
       setIsMuted(false);
       isMutedRef.current = false;
       setStatus('ended');
@@ -384,10 +396,14 @@ export const VoiceAssistant = forwardRef<VoiceAssistantHandle>(
       setErrorMessage(null);
       setTextInput('');
 
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      if (sessionRef.current) {
         appendTranscript('visitor', trimmed);
-        wsRef.current.send(JSON.stringify({type: 'text', text: trimmed}));
-        return;
+        try {
+          sessionRef.current.sendRealtimeInput({text: trimmed});
+          return;
+        } catch {
+          // Fall through to HTTP text endpoint if live session closed
+        }
       }
 
       setIsSendingText(true);

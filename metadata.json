@@ -1,0 +1,6 @@
+{
+  "name": "Zeynep Aytekin — Editorial CV & Voice Assistant",
+  "description": "Editorial personal CV and multilingual AI voice assistant for Zeynep Aytekin, Specialized MBA candidate in Communication & Strategic Marketing at EFAP Paris.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

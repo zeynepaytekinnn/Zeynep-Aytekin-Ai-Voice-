@@ -1,0 +1,100 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+
+  --color-ivory: #FAF7F2;
+  --color-linen: #F2ECE2;
+  --color-ink: #1A1615;
+  --color-muted: #5C534E;
+  --color-rule: #E2DBD0;
+  --color-burgundy: #6B1D2F;
+  --color-burgundy-hover: #521422;
+  --color-burgundy-soft: #F3E9EB;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: #FAF7F2;
+    color: #1A1615;
+    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    background-color: #FAF7F2;
+    color: #1A1615;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4 {
+    text-wrap: balance;
+  }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible {
+    outline: 2px solid #6B1D2F;
+    outline-offset: 2px;
+  }
+}
+
+.editorial-dropcap::first-letter {
+  font-family: "Cormorant Garamond", Georgia, serif;
+  font-size: 3.75rem;
+  font-weight: 500;
+  line-height: 0.85;
+  float: left;
+  padding-right: 0.75rem;
+  padding-top: 0.25rem;
+  color: #6B1D2F;
+}
+
+@keyframes voicePulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+@keyframes voiceSpeakPulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  100% {
+    transform: scale(1.55);
+    opacity: 0;
+  }
+}
+
+.voice-ripple {
+  animation: voicePulse 1.9s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.voice-ripple-speaking {
+  animation: voiceSpeakPulse 1.35s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.voice-ripple-speaking-delay {
+  animation: voiceSpeakPulse 1.35s cubic-bezier(0.16, 1, 0.3, 1) 0.55s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .voice-ripple,
+  .voice-ripple-speaking,
+  .voice-ripple-speaking-delay {
+    animation: none;
+    opacity: 0.25;
+  }
+}

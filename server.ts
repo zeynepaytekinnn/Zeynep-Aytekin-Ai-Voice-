@@ -4,7 +4,7 @@ import express from 'express';
 import {
   answerTextQuestion,
   mintEphemeralVoiceToken,
-} from './server/geminiConfig.js';
+} from './server/geminiConfig.ts';
 
 async function startServer() {
   const app = express();

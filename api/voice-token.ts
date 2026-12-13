@@ -1,5 +1,5 @@
 import type {IncomingMessage, ServerResponse} from 'http';
-import {mintEphemeralVoiceToken} from '../server/geminiConfig.js';
+import {mintEphemeralVoiceToken} from '../server/geminiConfig';
 
 interface VercelRequest extends IncomingMessage {
   method?: string;

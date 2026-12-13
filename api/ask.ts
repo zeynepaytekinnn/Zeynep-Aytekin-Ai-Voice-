@@ -1,5 +1,5 @@
 import type {IncomingMessage, ServerResponse} from 'http';
-import {answerTextQuestion} from '../server/geminiConfig.js';
+import {answerTextQuestion} from '../server/geminiConfig';
 
 interface VercelRequest extends IncomingMessage {
   method?: string;

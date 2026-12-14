@@ -165,6 +165,10 @@ export const VoiceAssistant = forwardRef<VoiceAssistantHandle>(
       const ctx = outputCtxRef.current;
       if (!ctx) return;
 
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+
       const audioBuffer = base64Pcm24ToAudioBuffer(ctx, base64Audio);
       const source = ctx.createBufferSource();
       source.buffer = audioBuffer;
@@ -218,6 +222,39 @@ export const VoiceAssistant = forwardRef<VoiceAssistantHandle>(
           );
         }
 
+        // Create and unlock AudioContexts synchronously inside the tap gesture for iPhone Safari
+        const AudioContextCtor =
+          window.AudioContext ||
+          (window as unknown as {webkitAudioContext: typeof AudioContext})
+            .webkitAudioContext;
+
+        const createSafeContext = (preferredRate: number): AudioContext => {
+          try {
+            return new AudioContextCtor({sampleRate: preferredRate});
+          } catch {
+            return new AudioContextCtor();
+          }
+        };
+
+        const inputCtx = createSafeContext(16000);
+        const outputCtx = createSafeContext(24000);
+        inputCtxRef.current = inputCtx;
+        outputCtxRef.current = outputCtx;
+
+        void inputCtx.resume().catch(() => {});
+        void outputCtx.resume().catch(() => {});
+
+        // Play a 1-sample silent buffer on outputCtx to unlock iOS Safari audio playback
+        try {
+          const silentBuffer = outputCtx.createBuffer(1, 1, outputCtx.sampleRate);
+          const silentSource = outputCtx.createBufferSource();
+          silentSource.buffer = silentBuffer;
+          silentSource.connect(outputCtx.destination);
+          silentSource.start(0);
+        } catch {
+          // Ignore if not required
+        }
+
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: true,
@@ -227,17 +264,12 @@ export const VoiceAssistant = forwardRef<VoiceAssistantHandle>(
         });
         streamRef.current = stream;
 
-        const AudioContextCtor =
-          window.AudioContext ||
-          (window as unknown as {webkitAudioContext: typeof AudioContext})
-            .webkitAudioContext;
-
-        const inputCtx = new AudioContextCtor({sampleRate: 16000});
-        const outputCtx = new AudioContextCtor({sampleRate: 24000});
-        await inputCtx.resume();
-        await outputCtx.resume();
-        inputCtxRef.current = inputCtx;
-        outputCtxRef.current = outputCtx;
+        if (inputCtx.state === 'suspended') {
+          await inputCtx.resume();
+        }
+        if (outputCtx.state === 'suspended') {
+          await outputCtx.resume();
+        }
 
         // Fetch server-issued ephemeral token (works on Vercel serverless & Node)
         const tokenRes = await fetch('/api/voice-token', {
@@ -300,6 +332,8 @@ export const VoiceAssistant = forwardRef<VoiceAssistantHandle>(
 
         const sourceNode = inputCtx.createMediaStreamSource(stream);
         const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+        const silentSink = inputCtx.createGain();
+        silentSink.gain.value = 0;
         sourceNodeRef.current = sourceNode;
         processorRef.current = processor;
 
@@ -324,7 +358,8 @@ export const VoiceAssistant = forwardRef<VoiceAssistantHandle>(
         };
 
         sourceNode.connect(processor);
-        processor.connect(inputCtx.destination);
+        processor.connect(silentSink);
+        silentSink.connect(inputCtx.destination);
 
         // Speak the required opening greeting immediately upon session start
         session.sendRealtimeInput({
